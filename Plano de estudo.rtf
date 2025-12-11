@@ -1,0 +1,276 @@
+{\rtf1\ansi\ansicpg1252\deff0\nouicompat\deflang1046{\fonttbl{\f0\fnil\fcharset0 Calibri;}{\f1\fnil Calibri;}{\f2\fnil\fcharset1 Cambria Math;}}
+{\colortbl ;\red0\green0\blue255;}
+{\*\generator Riched20 10.0.19041}{\*\mmathPr\mmathFont2\mwrapIndent1440 }\viewkind4\uc1 
+\pard\sa200\sl276\slmult1\f0\fs22\lang22 <!doctype html>\par
+<html lang="pt-BR">\par
+<head>\par
+  <meta charset="utf-8" />\par
+  <title>Gerador de Plano de Estudo - Concursos</title>\par
+  <link rel="stylesheet" href="styles.css" />\par
+  <meta name="viewport" content="width=device-width, initial-scale=1" />\par
+</head>\par
+<body>\par
+  <h1>Gerador de Plano de Estudo</h1>\par
+\par
+  <label>Nome do concurso / banca:</label>\par
+  <input type="text" id="concurso" placeholder="Ex: MPU - CESPE" />\par
+\par
+  <label>Envie o edital (PDF):</label>\par
+  <input type="file" id="pdfFile" accept="application/pdf" />\par
+\par
+  <button onclick="gerarPlano()">Gerar Plano</button>\par
+\par
+  <div id="loading" hidden>Aguarde, lendo o edital...</div>\par
+  <div id="saida"></div>\par
+\par
+  <script src="script.js"></script>\par
+</body>\par
+</html>\par
+\par
+body\{font-family:Arial,Helvetica,sans-serif;margin:0;padding:20px;background:#f5f5f5\}\par
+h1\{color:#003366\}\par
+label\{display:block;margin-top:15px;font-weight:bold\}\par
+input[type=text],input[type=file]\{width:100%;padding:8px;margin-top:5px\}\par
+button\{margin-top:20px;padding:10px 20px;background:#003366;color:#fff;border:none;border-radius:4px;cursor:pointer\}\par
+button:disabled\{background:#888;cursor:not-allowed\}\par
+#loading\{color:#003366;margin-top:20px\}\par
+#saida\{white-space:pre-wrap;background:#fff;padding:15px;margin-top:20px;border:1px solid #ddd;border-radius:4px\}\par
+\par
+/**** CONFIGURE AQUI SUA CHAVE GRATUITA ****/\par
+const GEMINI_KEY = 'SUA_CHAVE_AQUI'; // <-- cole a chave do Google AI Studio\par
+const GEMINI_URL = '{{\field{\*\fldinst{HYPERLINK https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent }}{\fldrslt{https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent\ul0\cf0}}}}\f0\fs22 ';\par
+\par
+/*----------------------------------------------------------\par
+  Estado global para navega\'e7\'e3o entre subtemas\par
+----------------------------------------------------------*/\par
+let globalSubtemas   = []; // array com \{titulo, resumo, questoes:[]\}\par
+let globalDisciplina = '';\par
+let globalConcurso   = '';\par
+let idxAtual         = 0;\par
+\par
+/*----------------------------------------------------------\par
+  Fun\'e7\'e3o principal chamada pelo bot\'e3o "Gerar Plano"\par
+----------------------------------------------------------*/\par
+async function gerarPlano() \{\par
+  const concurso   = document.getElementById('concurso').value.trim();\par
+  const fileInput  = document.getElementById('pdfFile');\par
+  const loading    = document.getElementById('loading');\par
+  const saida      = document.getElementById('saida');\par
+\par
+  if (!concurso || !fileInput.files[0]) \{\par
+    alert('Preencha o nome do concurso e selecione o PDF.');\par
+    return;\par
+  \}\par
+\par
+  loading.hidden = false;\par
+  saida.innerHTML = '';\par
+\par
+  // 1. Extrai texto do PDF\par
+  const pdfText = await extractTextFromPDF(fileInput.files[0]);\par
+\par
+  // 2. Monta prompt pedindo subtemas + 5 quest\'f5es cada\par
+  const prompt = `\par
+Voc\'ea \'e9 um preparador de concursos.\par
+Concurso: $\{concurso\}\par
+\par
+Texto do edital (extra\'eddo do PDF):\par
+$\{pdfText\}\par
+\par
+Tarefa:\par
+1. Identifique todos os subtemas de cada disciplina mencionados no texto.\par
+2. Para CADA subtema gere:\par
+   - Resumo de 3 frases;\par
+   - 5 quest\'f5es de m\'faltipla escolha com 4 alternativas (A-D) e gabarito.\par
+3. Formate exatamente assim (sem markdown):\par
+\par
+Disciplina: Portugu\'eas\par
+Subtema: Crase\par
+Resumo: texto\par
+Quest\'e3o 1: enunciado\par
+A) alt1\par
+B) alt2\par
+C) alt3\par
+D) alt4\par
+Gabarito 1: B\par
+Quest\'e3o 2: ...\par
+Gabarito 2: ...\par
+...\par
+Quest\'e3o 5: ...\par
+Gabarito 5: ...\par
+\par
+Subtema: Acentua\'e7\'e3o\par
+Resumo: ...\par
+Quest\'e3o 1: ...\par
+...\par
+(repetir para todos os subtemas da disciplina)\par
+\par
+---\par
+Disciplina: Direito Constitucional\par
+Subtema: ...\par
+(repetir at\'e9 esgotar as disciplinas)\par
+`;\par
+\par
+  try \{\par
+    const res = await callGemini(prompt);\par
+    parseGeminiResponse(res); // preenche globalSubtemas / globalDisciplina\par
+    if (globalSubtemas.length === 0) throw 'Nenhum subtema encontrado.';\par
+    idxAtual = 0;\par
+    renderSubtema();\par
+  \} catch (e) \{\par
+    saida.innerHTML = 'Erro: ' + e;\par
+  \} finally \{\par
+    loading.hidden = true;\par
+  \}\par
+\}\par
+\par
+/*----------------------------------------------------------\par
+  Chamada \'e0 API Gemini\par
+----------------------------------------------------------*/\par
+async function callGemini(promptText) \{\par
+  const payload = \{ contents: [\{ parts: [\{ text: promptText \}] \}] \};\par
+  const res = await fetch(`$\{GEMINI_URL\}?key=$\{GEMINI_KEY\}`, \{\par
+    method: 'POST',\par
+    headers: \{ 'Content-Type': 'application/json' \},\par
+    body: JSON.stringify(payload)\par
+  \});\par
+  const data = await res.json();\par
+  return data.candidates[0].content.parts[0].text;\par
+\}\par
+\par
+/*----------------------------------------------------------\par
+  Parse da resposta Gemini\par
+----------------------------------------------------------*/\par
+function parseGeminiResponse(text) \{\par
+  globalSubtemas = [];\par
+  const blocos = text.split('Disciplina:').filter(b => b.trim() !== '');\par
+  for (const bloco of blocos) \{\par
+    const [disciplina, ...resto] = bloco.split('\\n');\par
+    globalDisciplina = disciplina.trim();\par
+    const subBlocos = resto.join('\\n').split('Subtema:').filter(s => s.trim() !== '');\par
+    for (const sub of subBlocos) \{\par
+      const linhas = sub.split('\\n').map(l => l.trim()).filter(l => l);\par
+      const titulo = linhas[0];\par
+      const resumo = linhas.find(l => l.startsWith('Resumo:')).replace('Resumo:', '').trim();\par
+      const questoes = [];\par
+      for (let q = 1; q <= 5; q++) \{\par
+        const qLinha = linhas.find(l => l.startsWith(`Quest\'e3o $\{q\}:`));\par
+        if (!qLinha) continue;\par
+        const enun = qLinha.replace(`Quest\'e3o $\{q\}:`, '').trim();\par
+        const altA = linhas.find(l => l.startsWith('A)'))?.substring(2).trim() || '';\par
+        const altB = linhas.find(l => l.startsWith('B)'))?.substring(2).trim() || '';\par
+        const altC = linhas.find(l => l.startsWith('C)'))?.substring(2).trim() || '';\par
+        const altD = linhas.find(l => l.startsWith('D)'))?.substring(2).trim() || '';\par
+        const gab  = linhas.find(l => l.startsWith(`Gabarito $\{q\}:`))?.replace(`Gabarito $\{q\}:`, '').trim() || '';\par
+        questoes.push(\{ enunciado: enun, alternativas: [altA, altB, altC, altD], gabarito: gab \});\par
+      \}\par
+      globalSubtemas.push(\{ titulo, resumo, questoes \});\par
+    \}\par
+  \}\par
+\}\par
+\par
+/*----------------------------------------------------------\par
+  Renderiza subtema atual + bot\'f5es de navega\'e7\'e3o\par
+----------------------------------------------------------*/\par
+function renderSubtema() \{\par
+  const saida = document.getElementById('saida');\par
+  if (globalSubtemas.length === 0) \{ saida.innerHTML = ''; return; \}\par
+\par
+  const obj = globalSubtemas[idxAtual];\par
+  let html = `\par
+<h2>$\{globalDisciplina\} \f1\endash  $\{obj.titulo\}</h2>\par
+<p><strong>Resumo:</strong> $\{obj.resumo\}</p>\par
+<ol>\par
+`;\par
+\par
+  for (const q of obj.questoes) \{\par
+    html += `<li>$\{q.enunciado\}<br>`;\par
+    q.alternativas.forEach((alt, i) => html += `$\{String.fromCharCode(65 + i)\}) $\{alt\} `);\par
+    html += `<br><small>Gabarito: <b>$\{q.gabarito\}</b></small></li>`;\par
+  \}\par
+  html += `</ol>`;\par
+  html += `<div class="nav">\par
+  <button onclick="novasQuestoes()">Gerar novas quest\f0\'f5es (mesmo subtema)</button>\par
+  <button onclick="proxSubtema()" $\{idxAtual >= globalSubtemas.length - 1 ? 'disabled' : ''\}>Pr\'f3ximo subtema \f2\u8594?\f0 </button>\par
+  <button onclick="antSubtema()" $\{idxAtual === 0 ? 'disabled' : ''\}>\f2\u8592?\f0  Subtema anterior</button>\par
+</div>`;\par
+  html += `<small>Subtema $\{idxAtual + 1\} de $\{globalSubtemas.length\}</small>`;\par
+\par
+  saida.innerHTML = html;\par
+\}\par
+\par
+/*----------------------------------------------------------\par
+  Navega\'e7\'e3o\par
+----------------------------------------------------------*/\par
+function proxSubtema() \{\par
+  if (idxAtual < globalSubtemas.length - 1) \{ idxAtual++; renderSubtema(); \}\par
+\}\par
+function antSubtema() \{\par
+  if (idxAtual > 0) \{ idxAtual--; renderSubtema(); \}\par
+\}\par
+\par
+/*----------------------------------------------------------\par
+  Re-gerar 5 quest\'f5es NOVAS para o MESMO subtema\par
+----------------------------------------------------------*/\par
+async function novasQuestoes() \{\par
+  const loading = document.getElementById('loading');\par
+  loading.hidden = false;\par
+  try \{\par
+    const subtema = globalSubtemas[idxAtual].titulo;\par
+    const prompt = `\par
+Voc\'ea \'e9 um preparador de concursos.\par
+Concurso: $\{globalConcurso\}\par
+Disciplina: $\{globalDisciplina\}\par
+Subtema: $\{subtema\}\par
+\par
+Elabore 5 NOVAS quest\'f5es de m\'faltipla escolha (4 alternativas A-D) com gabarito sobre esse subtema.\par
+Formate assim:\par
+\par
+Quest\'e3o 1: enunciado\par
+A) alt1\par
+B) alt2\par
+C) alt3\par
+D) alt4\par
+Gabarito 1: letra\par
+\par
+Quest\'e3o 2: ...\par
+...\par
+Quest\'e3o 5: ...\par
+`;\par
+    const texto = await callGemini(prompt);\par
+    const novasQuestoes = [];\par
+    for (let q = 1; q <= 5; q++) \{\par
+      const qLinha = texto.split('\\n').find(l => l.startsWith(`Quest\'e3o $\{q\}:`));\par
+      if (!qLinha) continue;\par
+      const enun = qLinha.replace(`Quest\'e3o $\{q\}:`, '').trim();\par
+      const altA = texto.split('\\n').find(l => l.startsWith('A)'))?.substring(2).trim() || '';\par
+      const altB = texto.split('\\n').find(l => l.startsWith('B)'))?.substring(2).trim() || '';\par
+      const altC = texto.split('\\n').find(l => l.startsWith('C)'))?.substring(2).trim() || '';\par
+      const altD = texto.split('\\n').find(l => l.startsWith('D)'))?.substring(2).trim() || '';\par
+      const gab  = texto.split('\\n').find(l => l.startsWith(`Gabarito $\{q\}:`))?.replace(`Gabarito $\{q\}:`, '').trim() || '';\par
+      novasQuestoes.push(\{ enunciado: enun, alternativas: [altA, altB, altC, altD], gabarito: gab \});\par
+    \}\par
+    globalSubtemas[idxAtual].questoes = novasQuestoes;\par
+    renderSubtema();\par
+  \} catch (e) \{\par
+    alert('Erro ao gerar novas quest\'f5es: ' + e);\par
+  \} finally \{\par
+    loading.hidden = true;\par
+  \}\par
+\}\par
+\par
+/*----------------------------------------------------------\par
+  Extra\'e7\'e3o de texto do PDF (pdf.js via CDN)\par
+----------------------------------------------------------*/\par
+async function extractTextFromPDF(file) \{\par
+  const pdfjsLib = await import('https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.mjs');\par
+  const doc = await pdfjsLib.getDocument(\{ url: URL.createObjectURL(file) \}).promise;\par
+  let fullText = '';\par
+  for (let i = 1; i <= doc.numPages; i++) \{\par
+    const page = await doc.getPage(i);\par
+    const txt = await page.getTextContent();\par
+    fullText += txt.items.map(item => item.str).join(' ') + '\\n';\par
+  \}\par
+  return fullText;\par
+\}\lang22\par
+}
+ 
